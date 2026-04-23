@@ -1,6 +1,6 @@
 from datetime import datetime, date
 from zoneinfo import ZoneInfo
-from sqlalchemy import Integer, Float, String, DateTime, Date, Boolean, JSON, ForeignKey, Enum as SAEnum
+from sqlalchemy import Integer, Float, String, DateTime, Date, Boolean, JSON, ForeignKey, Enum as SAEnum, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
 import enum
@@ -104,12 +104,12 @@ class ItemCategory(str, enum.Enum):
     LAUNDRY = "laundry"
 
 
-class ChoiceType(str, enum.Enum):
-    OATMEAL_FRUIT = "oatmeal_fruit"
-    VEGGIE_BOWL_VEG = "veggie_bowl_veg"
-    SNACK_VEG = "snack_veg"
-    SNACK_FRUIT = "snack_fruit"
-    PREWORKOUT_FRUIT = "preworkout_fruit"
+class MealType(str, enum.Enum):
+    BREAKFAST = "breakfast"
+    LUNCH = "lunch"
+    DINNER = "dinner"
+    SNACK = "snack"
+    OTHER = "other"
 
 
 class DailyPlan(Base):
@@ -147,15 +147,19 @@ class FoodChoice(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     plan_item_id: Mapped[int] = mapped_column(Integer, ForeignKey("plan_items.id"), nullable=False)
-    choice_type: Mapped[str] = mapped_column(String(30), nullable=False)
-    selected: Mapped[str | None] = mapped_column(String(200), nullable=True)
-    options: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    meal_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    meal_option: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    sub_choices: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    custom_label: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    calories: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    logged_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=now_pacific)
 
     plan_item: Mapped["PlanItem"] = relationship("PlanItem", back_populates="food_choice", foreign_keys=[plan_item_id])
 
 
 class Pantry(Base):
     __tablename__ = "pantry"
+    __table_args__ = (Index("ix_pantry_category_stocked", "category", "currently_stocked"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False, unique=True)

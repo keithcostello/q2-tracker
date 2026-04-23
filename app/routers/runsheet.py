@@ -10,7 +10,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -18,8 +18,8 @@ from sqlalchemy.orm import selectinload
 from app.database import get_db
 from app.auth import verify_api_token, verify_write_token
 from app.models import (
-    DailyPlan, PlanItem, FoodChoice,
-    PlanStatus, ItemStatus, ItemCategory, ChoiceType,
+    DailyPlan, PlanItem, FoodChoice, Pantry,
+    PlanStatus, ItemStatus, ItemCategory, MealType,
     now_pacific,
 )
 
@@ -120,12 +120,14 @@ async def auto_generate_plan(d: date, db: AsyncSession) -> DailyPlan:
         db.add(item)
         await db.flush()
 
-        if "food_choice_type" in cfg_item:
+        if "meal_slot" in cfg_item:
             choice = FoodChoice(
                 plan_item_id=item.id,
-                choice_type=cfg_item["food_choice_type"],
-                selected=None,
-                options={"multi_select": cfg_item.get("multi_select", False)},
+                meal_type=cfg_item["meal_slot"],
+                meal_option=None,
+                sub_choices=None,
+                custom_label=None,
+                calories=None,
             )
             db.add(choice)
             await db.flush()
@@ -146,9 +148,14 @@ async def auto_generate_plan(d: date, db: AsyncSession) -> DailyPlan:
 class FoodChoiceOut(BaseModel):
     id: int
     plan_item_id: int
-    choice_type: str
-    selected: Optional[str]
-    options: Optional[dict]
+    meal_type: str
+    meal_option: Optional[str]
+    sub_choices: Optional[dict]
+    custom_label: Optional[str]
+    calories: Optional[int]
+    logged_at: datetime
+
+    model_config = {"from_attributes": True}
 
 
 class PlanItemOut(BaseModel):
@@ -163,6 +170,8 @@ class PlanItemOut(BaseModel):
     completed_at: Optional[datetime]
     food_choice: Optional[FoodChoiceOut] = None
 
+    model_config = {"from_attributes": True}
+
 
 class DailyPlanOut(BaseModel):
     id: int
@@ -172,6 +181,8 @@ class DailyPlanOut(BaseModel):
     custom_edits: Optional[dict]
     status: str
     items: list[PlanItemOut]
+
+    model_config = {"from_attributes": True}
 
 
 class EditAction(BaseModel):
@@ -184,9 +195,31 @@ class EditAction(BaseModel):
 
 class FoodChoiceIn(BaseModel):
     plan_item_id: int
-    choice_type: ChoiceType
-    selected: str
-    options: Optional[dict] = None
+    meal_type: str
+    meal_option: Optional[str] = None
+    sub_choices: Optional[dict] = None
+    custom_label: Optional[str] = None
+    calories: Optional[int] = None
+
+    @field_validator("meal_type")
+    @classmethod
+    def validate_meal_type(cls, v: str) -> str:
+        valid = [e.value for e in MealType]
+        if v not in valid:
+            raise ValueError(f"meal_type must be one of {valid}")
+        return v
+
+    @model_validator(mode="after")
+    def validate_other_fields(self) -> "FoodChoiceIn":
+        mt = self.meal_type
+        mo = self.meal_option
+        needs_extra = (mt == "other") or (mo == "other")
+        if needs_extra:
+            if not self.custom_label:
+                raise ValueError("custom_label required when meal_type or meal_option is 'other'")
+            if self.calories is None:
+                raise ValueError("calories required when meal_type or meal_option is 'other'")
+        return self
 
 
 # --- Read Endpoints (accept read or write token) ---
@@ -206,6 +239,67 @@ async def get_today(db: AsyncSession = Depends(get_db)):
         plan = await auto_generate_plan(today, db)
 
     return plan
+
+
+@router.get("/food-options", dependencies=[Depends(verify_api_token)])
+async def get_food_options(db: AsyncSession = Depends(get_db)):
+    """Return full option tree for food choices, with stocked pantry items."""
+    # Fetch stocked fruits and vegetables from pantry
+    fruits_result = await db.execute(
+        select(Pantry).where(
+            Pantry.category.in_(["fruit"]),
+            Pantry.currently_stocked == True,  # noqa: E712
+        ).order_by(Pantry.name)
+    )
+    fruits = [row.name for row in fruits_result.scalars().all()]
+
+    vegs_result = await db.execute(
+        select(Pantry).where(
+            Pantry.category.in_(["vegetable"]),
+            Pantry.currently_stocked == True,  # noqa: E712
+        ).order_by(Pantry.name)
+    )
+    vegetables = [row.name for row in vegs_result.scalars().all()]
+
+    return {
+        "breakfast": {
+            "options": ["hot_oatmeal", "cold_oatmeal", "other"],
+            "sub_choices": {
+                "hot_oatmeal": {"fruit": fruits},
+                "cold_oatmeal": {"fruit": fruits},
+            },
+        },
+        "lunch": {
+            "options": ["veggie_bowl", "other"],
+            "sub_choices": {
+                "veggie_bowl": {
+                    "protein": ["fish", "dark_chicken", "light_chicken", "pork"],
+                    "beans": ["black", "garbanzo"],
+                    "grain": ["five_grain", "white"],
+                    "vegetables": vegetables,
+                },
+            },
+        },
+        "dinner": {
+            "options": ["veggie_bowl", "curry", "spaghetti_squash", "caesar_salad", "mexican_bowl", "other"],
+            "sub_choices": {
+                "veggie_bowl": {
+                    "protein": ["fish", "dark_chicken", "light_chicken", "pork"],
+                    "beans": ["black", "garbanzo"],
+                    "grain": ["five_grain", "white"],
+                    "vegetables": vegetables,
+                },
+            },
+        },
+        "snack": {
+            "multi_select": True,
+            "options": ["popcorn", "yogurt", "vegetables", "fruit", "other"],
+            "sub_choices": {
+                "vegetables": vegetables,
+                "fruit": fruits,
+            },
+        },
+    }
 
 
 # --- Write Endpoints (require write token) ---
@@ -374,17 +468,21 @@ async def record_food_choice(data: FoodChoiceIn, db: AsyncSession = Depends(get_
     existing_choice = existing_result.scalar_one_or_none()
 
     if existing_choice is not None:
-        existing_choice.choice_type = data.choice_type.value
-        existing_choice.selected = data.selected
-        if data.options is not None:
-            existing_choice.options = data.options
+        existing_choice.meal_type = data.meal_type
+        existing_choice.meal_option = data.meal_option
+        existing_choice.sub_choices = data.sub_choices
+        existing_choice.custom_label = data.custom_label
+        existing_choice.calories = data.calories
+        existing_choice.logged_at = now_pacific()
         choice = existing_choice
     else:
         choice = FoodChoice(
             plan_item_id=data.plan_item_id,
-            choice_type=data.choice_type.value,
-            selected=data.selected,
-            options=data.options,
+            meal_type=data.meal_type,
+            meal_option=data.meal_option,
+            sub_choices=data.sub_choices,
+            custom_label=data.custom_label,
+            calories=data.calories,
         )
         db.add(choice)
         await db.flush()
@@ -393,10 +491,13 @@ async def record_food_choice(data: FoodChoiceIn, db: AsyncSession = Depends(get_
     await db.commit()
     await db.refresh(choice)
 
-    return {
-        "id": choice.id,
-        "plan_item_id": choice.plan_item_id,
-        "choice_type": choice.choice_type,
-        "selected": choice.selected,
-        "options": choice.options,
-    }
+    return FoodChoiceOut(
+        id=choice.id,
+        plan_item_id=choice.plan_item_id,
+        meal_type=choice.meal_type,
+        meal_option=choice.meal_option,
+        sub_choices=choice.sub_choices,
+        custom_label=choice.custom_label,
+        calories=choice.calories,
+        logged_at=choice.logged_at,
+    )
