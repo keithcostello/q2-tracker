@@ -318,6 +318,8 @@ async def regenerate_plan(db: AsyncSession = Depends(get_db)):
     if old_plan is not None:
         for item in old_plan.items:
             if item.food_choice:
+                item.food_choice_id = None
+                await db.flush()
                 await db.delete(item.food_choice)
             await db.delete(item)
         await db.delete(old_plan)
