@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, func, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database import get_db, init_db, engine, Base
+from app.database import get_db, init_db, engine, Base, migrate_db
 from app.models import (
     Spending, DefusionLog, CheckIn, AppleHealth,
     SpendingCategory, TriggerType, DefusionOutcome,
@@ -49,6 +49,7 @@ def current_week() -> tuple[date, date]:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
+    await migrate_db()
     yield
 
 

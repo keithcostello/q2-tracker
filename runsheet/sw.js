@@ -1,5 +1,6 @@
 // sw.js — self-destruct version
 // Clears all caches and unregisters itself. No reload to avoid loops.
+const SW_VERSION = '2026-04-23a';
 
 self.addEventListener('install', () => self.skipWaiting());
 

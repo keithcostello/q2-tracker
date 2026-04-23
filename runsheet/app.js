@@ -1,6 +1,6 @@
-/* Daily Runsheet - App Logic  v2026-04-07a */
+/* Daily Runsheet - App Logic  v2026-04-23a */
 
-const APP_VERSION = '2026-04-07a';
+const APP_VERSION = '2026-04-23a';
 const API_BASE = window.location.origin;
 let plan = null;
 const LONG_PRESS_MS = 500;
@@ -15,14 +15,23 @@ const CATEGORY_ICONS = {
   shower: '🚿', laundry: '👕'
 };
 
-// choice_type -> pantry category(ies) to query
-const CHOICE_CAT_MAP = {
-  oatmeal_fruit:    ['fruit'],
-  snack_fruit:      ['fruit'],
-  preworkout_fruit: ['fruit'],
-  veggie_bowl_veg:  ['vegetable'],
-  snack_veg:        ['vegetable', 'fruit'],
-};
+let _foodOptions = null;
+let _foodOptionsDate = null;
+
+async function getFoodOptions() {
+  const today = new Date().toDateString();
+  if (_foodOptions && _foodOptionsDate === today) return _foodOptions;
+  try {
+    const resp = await apiFetch(API_BASE + '/api/runsheet/food-options');
+    if (resp.ok) {
+      _foodOptions = await resp.json();
+      _foodOptionsDate = today;
+    }
+  } catch (e) {
+    console.warn('Could not load food options:', e);
+  }
+  return _foodOptions || {};
+}
 
 function apiFetch(url, init = {}) {
   return fetch(url, {
@@ -73,7 +82,17 @@ async function init() {
   });
 
   document.getElementById('foodModalClose').addEventListener('click', () => closeFoodModal(true));
-  document.getElementById('foodModalConfirm').addEventListener('click', confirmMultiSelect);
+  document.getElementById('foodModalBack').addEventListener('click', () => {
+    // Go back to top-level options
+    document.getElementById('veggieBowlPanel').classList.add('hidden');
+    document.getElementById('otherInputPanel').classList.add('hidden');
+    document.getElementById('foodModalBack').classList.add('hidden');
+    document.getElementById('foodModalConfirm').classList.add('hidden');
+    _modalSelectedOption = null;
+    const opts = _foodOptions || {};
+    const mealOpts = opts[_modalMealType] || {};
+    renderTopLevelOptions(currentModalItem, mealOpts);
+  });
   document.getElementById('foodModal').addEventListener('click', e => {
     if (e.target === e.currentTarget) closeFoodModal(true);
   });
@@ -196,8 +215,10 @@ function renderPlan() {
 
     const icon = CATEGORY_ICONS[item.category] || '📋';
     const statusIcon = item.status === 'done' ? '✓' : item.status === 'skipped' ? '—' : '';
-    const metaHtml = item.food_choice && item.food_choice.selected
-      ? '<div class="item-meta">→ ' + item.food_choice.selected + '</div>' : '';
+    const metaHtml = item.food_choice && item.food_choice.meal_option
+      ? '<div class="item-meta">→ ' + _optionLabel(item.food_choice.meal_option) + '</div>'
+      : (item.food_choice && item.food_choice.custom_label
+        ? '<div class="item-meta">→ ' + item.food_choice.custom_label + '</div>' : '');
 
     let reorderHtml = '';
     if (item.status === 'pending') {
@@ -246,7 +267,7 @@ function renderPlan() {
     } else if (item.status === 'done' || item.status === 'skipped') {
       card.style.cursor = 'pointer';
       card.addEventListener('click', () => {
-        if (item.status === 'done' && item.food_choice && item.food_choice.choice_type) {
+        if (item.status === 'done' && item.food_choice && item.food_choice.meal_type) {
           reopenFoodModal(item);
         } else {
           resetItem(item.id);
@@ -297,8 +318,14 @@ async function moveItem(itemId, direction, sortedItems) {
 // ---- Item actions ----
 
 function handleItemTap(item) {
-  if (item.category === 'meal' && item.food_choice && !item.food_choice.selected) {
-    openFoodModal(item); return;
+  if (item.category === 'meal' && item.food_choice) {
+    const fc = item.food_choice;
+    // Open modal if not yet logged (meal_option null for non-snack, sub_choices null for snack)
+    const notLogged = !fc.meal_option && !fc.sub_choices;
+    if (notLogged) {
+      openFoodModal(item);
+      return;
+    }
   }
   completeItem(item.id);
   if (item.category === 'gym') setTimeout(() => openCheckinModal(), 600);
@@ -346,89 +373,339 @@ async function resetItem(itemId) {
   }
 }
 
-// ---- Food Choice Modal ----
+// ---- Food Choice Modal (Redesigned) ----
+
+let _modalMealType = null;
+let _modalSelectedOption = null;
+let _modalSubChoices = {};   // for veggie bowl sub-selections
+let _modalSnackItems = new Set();  // for snack multi-select
+let _modalSnackVeg = new Set();
+let _modalSnackFruit = new Set();
 
 function reopenFoodModal(item) {
   apiFetch(API_BASE + '/api/runsheet/item/' + item.id + '/reset', { method: 'POST' })
-    .then(() => {
-      return apiFetch(API_BASE + '/api/runsheet/today').then(r => r.json());
-    })
+    .then(() => apiFetch(API_BASE + '/api/runsheet/today').then(r => r.json()))
     .then(freshPlan => {
       plan = freshPlan;
       const freshItem = (freshPlan.items || []).find(i => i.id === item.id);
-      if (freshItem) openFoodModal(freshItem, item.food_choice ? item.food_choice.selected : null);
+      if (freshItem) openFoodModal(freshItem);
     })
-    .catch(() => openFoodModal(item, item.food_choice ? item.food_choice.selected : null));
+    .catch(() => openFoodModal(item));
 }
 
-function openFoodModal(item, preSelected) {
+async function openFoodModal(item) {
   currentModalItem = item;
-  modalSelected = preSelected
-    ? new Set(preSelected.split(',').map(s => s.trim()).filter(Boolean))
-    : new Set();
+  _modalMealType = item.food_choice ? item.food_choice.meal_type : null;
+  _modalSelectedOption = null;
+  _modalSubChoices = {};
+  _modalSnackItems = new Set();
+  _modalSnackVeg = new Set();
+  _modalSnackFruit = new Set();
+
   document.getElementById('foodModalTitle').textContent = item.label;
-  const ct = item.food_choice.choice_type;
-  const isMulti = item.food_choice.options && item.food_choice.options.multi_select;
-  const names = {
-    oatmeal_fruit:    'Pick a fruit for your oatmeal',
-    veggie_bowl_veg:  'Pick vegetables for your bowl',
-    snack_veg:        'Pick your snacks',
-    snack_fruit:      'Pick a snack fruit',
-    preworkout_fruit: 'Pick a pre-workout fruit'
-  };
-  document.getElementById('foodModalSubtitle').textContent =
-    (names[ct] || 'What are you having?') + (isMulti ? ' (tap all that apply)' : '');
-  const confirmBtn = document.getElementById('foodModalConfirm');
-  confirmBtn.classList.toggle('hidden', !isMulti);
-  confirmBtn.disabled = modalSelected.size === 0;
-  loadFoodOptions(item, ct, document.getElementById('foodChoiceGrid'), isMulti);
+  document.getElementById('veggieBowlPanel').classList.add('hidden');
+  document.getElementById('otherInputPanel').classList.add('hidden');
+  document.getElementById('foodModalBack').classList.add('hidden');
+  document.getElementById('foodModalConfirm').classList.add('hidden');
+  document.getElementById('foodModalConfirm').disabled = true;
+
+  const opts = await getFoodOptions();
+  const mealOpts = opts[_modalMealType] || {};
+
+  if (_modalMealType === 'snack') {
+    renderSnackSheet(item, mealOpts);
+  } else {
+    renderTopLevelOptions(item, mealOpts);
+  }
+
   history.pushState({ modal: 'food' }, '');
   document.getElementById('foodModal').classList.add('open');
 }
 
-async function loadFoodOptions(item, ct, grid, isMulti) {
-  grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:var(--text-dim);padding:20px">Loading...</div>';
-  const categories = CHOICE_CAT_MAP[ct] || ['fruit'];
-  try {
-    const fetches = categories.map(cat =>
-      apiFetch(API_BASE + '/api/pantry?category=' + cat + '&stocked_only=true').then(r => r.json())
-    );
-    const results = await Promise.all(fetches);
-    const its = results.flat();
+function renderTopLevelOptions(item, mealOpts) {
+  const grid = document.getElementById('foodChoiceGrid');
+  grid.innerHTML = '';
+  const subtitle = { breakfast: 'What are you having for breakfast?', lunch: 'What are you having for lunch?', dinner: 'What are you having for dinner?', other: 'Log this meal' };
+  document.getElementById('foodModalSubtitle').textContent = subtitle[_modalMealType] || 'What are you having?';
 
-    if (!its.length) {
-      const catLabel = categories.length > 1 ? 'fruits or vegetables' : categories[0] + 's';
-      grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:var(--text-dim);padding:20px">No ' +
-        catLabel + ' stocked \u2014 open the pantry and mark what you have</div>';
-      return;
-    }
-    grid.innerHTML = '';
-    its.forEach(pi => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'choice-btn'; btn.textContent = pi.name;
-      if (modalSelected.has(pi.name)) btn.classList.add('selected');
-      if (isMulti) {
-        btn.addEventListener('click', () => {
-          modalSelected.has(pi.name) ? (modalSelected.delete(pi.name), btn.classList.remove('selected'))
-                                     : (modalSelected.add(pi.name),    btn.classList.add('selected'));
-          document.getElementById('foodModalConfirm').disabled = modalSelected.size === 0;
-        });
-      } else {
-        btn.addEventListener('click', () => selectFoodChoice(item, ct, pi.name));
-      }
-      grid.appendChild(btn);
-    });
-  } catch (e) {
-    grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:var(--text-dim);padding:20px">Could not load options</div>';
-  }
+  (mealOpts.options || []).forEach(opt => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'choice-btn';
+    btn.textContent = _optionLabel(opt);
+    btn.addEventListener('click', () => onTopLevelSelect(item, mealOpts, opt));
+    grid.appendChild(btn);
+  });
 }
 
-async function selectFoodChoice(item, ct, selected) {
+function _optionLabel(opt) {
+  const labels = {
+    hot_oatmeal: 'Hot Oatmeal', cold_oatmeal: 'Cold Oatmeal',
+    veggie_bowl: 'Veggie Bowl', curry: 'Curry', spaghetti_squash: 'Spaghetti Squash',
+    caesar_salad: 'Caesar Salad', mexican_bowl: 'Mexican Bowl',
+    other: 'Other (custom)'
+  };
+  return labels[opt] || opt.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+}
+
+function onTopLevelSelect(item, mealOpts, opt) {
+  _modalSelectedOption = opt;
+
+  if (opt === 'other') {
+    showOtherPanel(item);
+    return;
+  }
+
+  const subChoices = (mealOpts.sub_choices || {})[opt];
+  if (opt === 'veggie_bowl' && subChoices) {
+    showVeggieBowlPanel(item, subChoices);
+    return;
+  }
+
+  if (subChoices && subChoices.fruit) {
+    showFruitPicker(item, subChoices.fruit);
+    return;
+  }
+
+  // No sub-choices — confirm directly
+  submitFoodChoice(item, _modalMealType, opt, null, null, null);
+}
+
+function showFruitPicker(item, fruits) {
+  const grid = document.getElementById('foodChoiceGrid');
+  grid.innerHTML = '';
+  document.getElementById('foodModalSubtitle').textContent = 'Pick a fruit';
+  document.getElementById('foodModalBack').classList.remove('hidden');
+
+  fruits.forEach(f => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'choice-btn';
+    btn.textContent = f;
+    btn.addEventListener('click', () => {
+      submitFoodChoice(item, _modalMealType, _modalSelectedOption, { fruit: f }, null, null);
+    });
+    grid.appendChild(btn);
+  });
+}
+
+function showVeggieBowlPanel(item, subChoices) {
+  document.getElementById('foodChoiceGrid').innerHTML = '';
+  document.getElementById('foodModalSubtitle').textContent = 'Build your Veggie Bowl';
+  document.getElementById('foodModalBack').classList.remove('hidden');
+  document.getElementById('foodModalConfirm').classList.remove('hidden');
+  document.getElementById('foodModalConfirm').disabled = false;  // None is valid for all sub-fields
+
+  const panel = document.getElementById('veggieBowlPanel');
+  panel.classList.remove('hidden');
+
+  const sections = [
+    { key: 'protein', label: 'Protein', items: subChoices.protein || [], containerId: 'veggieBowlProtein' },
+    { key: 'beans',   label: 'Beans',   items: subChoices.beans   || [], containerId: 'veggieBowlBeans' },
+    { key: 'grain',   label: 'Grain',   items: subChoices.grain   || [], containerId: 'veggieBowlGrain' },
+    { key: 'vegetables', label: 'Veg',  items: subChoices.vegetables || [], containerId: 'veggieBowlVeg' },
+  ];
+
+  sections.forEach(({ key, label, items, containerId }) => {
+    const container = document.getElementById(containerId);
+    container.innerHTML = '';
+
+    const lbl = document.createElement('span');
+    lbl.className = 'veggie-row-label';
+    lbl.textContent = label;
+    container.appendChild(lbl);
+
+    // None button (first, neutral style)
+    const noneBtn = document.createElement('button');
+    noneBtn.type = 'button';
+    noneBtn.className = 'choice-btn none-btn selected';  // default selected = None
+    noneBtn.textContent = 'None';
+    noneBtn.addEventListener('click', () => {
+      delete _modalSubChoices[key];
+      container.querySelectorAll('.choice-btn').forEach(b => b.classList.remove('selected'));
+      noneBtn.classList.add('selected');
+    });
+    container.appendChild(noneBtn);
+
+    items.forEach(opt => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'choice-btn';
+      btn.textContent = _optionLabel(opt);
+      btn.addEventListener('click', () => {
+        _modalSubChoices[key] = opt;
+        container.querySelectorAll('.choice-btn').forEach(b => b.classList.remove('selected'));
+        btn.classList.add('selected');
+      });
+      container.appendChild(btn);
+    });
+  });
+
+  document.getElementById('foodModalConfirm').onclick = () => {
+    submitFoodChoice(item, _modalMealType, 'veggie_bowl', Object.keys(_modalSubChoices).length ? _modalSubChoices : null, null, null);
+  };
+}
+
+function showOtherPanel(item) {
+  document.getElementById('foodChoiceGrid').innerHTML = '';
+  document.getElementById('foodModalSubtitle').textContent = 'What did you have?';
+  document.getElementById('foodModalBack').classList.remove('hidden');
+  document.getElementById('otherInputPanel').classList.remove('hidden');
+  document.getElementById('foodModalConfirm').classList.remove('hidden');
+  document.getElementById('foodModalConfirm').disabled = true;
+
+  const labelInput = document.getElementById('otherLabel');
+  const calInput = document.getElementById('otherCalories');
+  labelInput.value = '';
+  calInput.value = '';
+
+  function checkOther() {
+    const ok = labelInput.value.trim().length > 0 && calInput.value.trim().length > 0 && parseInt(calInput.value) >= 0;
+    document.getElementById('foodModalConfirm').disabled = !ok;
+  }
+  labelInput.oninput = checkOther;
+  calInput.oninput = checkOther;
+
+  document.getElementById('foodModalConfirm').onclick = () => {
+    const label = labelInput.value.trim();
+    const cals = parseInt(calInput.value);
+    if (!label || isNaN(cals)) return;
+    submitFoodChoice(item, _modalMealType, 'other', null, label, cals);
+  };
+}
+
+function renderSnackSheet(item, mealOpts) {
+  const grid = document.getElementById('foodChoiceGrid');
+  grid.innerHTML = '';
+  document.getElementById('foodModalSubtitle').textContent = 'Pick your snacks (tap all that apply)';
+  document.getElementById('foodModalConfirm').classList.remove('hidden');
+  document.getElementById('foodModalConfirm').disabled = true;
+
+  const subChoices = mealOpts.sub_choices || {};
+
+  (mealOpts.options || []).forEach(opt => {
+    const wrapper = document.createElement('div');
+    wrapper.style.width = '100%';
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'choice-btn';
+    btn.style.width = '100%';
+    btn.textContent = _optionLabel(opt);
+
+    if (opt === 'vegetables' || opt === 'fruit') {
+      const reveal = document.createElement('div');
+      reveal.className = 'snack-reveal hidden';
+      const optList = subChoices[opt] || [];
+      optList.forEach(subOpt => {
+        const sb = document.createElement('button');
+        sb.type = 'button';
+        sb.className = 'choice-btn';
+        sb.textContent = subOpt;
+        sb.addEventListener('click', () => {
+          const store = opt === 'vegetables' ? _modalSnackVeg : _modalSnackFruit;
+          if (store.has(subOpt)) { store.delete(subOpt); sb.classList.remove('selected'); }
+          else { store.add(subOpt); sb.classList.add('selected'); }
+          updateSnackConfirm();
+        });
+        reveal.appendChild(sb);
+      });
+
+      btn.addEventListener('click', () => {
+        if (_modalSnackItems.has(opt)) {
+          _modalSnackItems.delete(opt);
+          btn.classList.remove('selected');
+          reveal.classList.add('hidden');
+        } else {
+          _modalSnackItems.add(opt);
+          btn.classList.add('selected');
+          reveal.classList.remove('hidden');
+        }
+        updateSnackConfirm();
+      });
+      wrapper.appendChild(btn);
+      wrapper.appendChild(reveal);
+    } else if (opt === 'other') {
+      const otherReveal = document.createElement('div');
+      otherReveal.className = 'other-panel hidden';
+      const li = document.createElement('input');
+      li.type = 'text'; li.placeholder = 'What snack?'; li.maxLength = 200; li.className = 'other-input';
+      const ci = document.createElement('input');
+      ci.type = 'number'; ci.placeholder = 'Calories'; ci.min = 0; ci.max = 9999; ci.className = 'other-input';
+      otherReveal.appendChild(li); otherReveal.appendChild(ci);
+      li.oninput = ci.oninput = () => updateSnackConfirm();
+
+      btn.addEventListener('click', () => {
+        if (_modalSnackItems.has(opt)) {
+          _modalSnackItems.delete(opt);
+          btn.classList.remove('selected');
+          otherReveal.classList.add('hidden');
+        } else {
+          _modalSnackItems.add(opt);
+          btn.classList.add('selected');
+          otherReveal.classList.remove('hidden');
+        }
+        updateSnackConfirm();
+      });
+      wrapper.appendChild(btn);
+      wrapper.appendChild(otherReveal);
+    } else {
+      btn.addEventListener('click', () => {
+        if (_modalSnackItems.has(opt)) { _modalSnackItems.delete(opt); btn.classList.remove('selected'); }
+        else { _modalSnackItems.add(opt); btn.classList.add('selected'); }
+        updateSnackConfirm();
+      });
+      wrapper.appendChild(btn);
+    }
+
+    grid.appendChild(wrapper);
+  });
+
+  function updateSnackConfirm() {
+    const hasItems = _modalSnackItems.size > 0;
+    // If "other" selected, require label+calories
+    const otherOk = !_modalSnackItems.has('other') ||
+      (() => {
+        const li = grid.querySelector('.other-panel input[type=text]');
+        const ci = grid.querySelector('.other-panel input[type=number]');
+        return li && li.value.trim() && ci && ci.value.trim() && parseInt(ci.value) >= 0;
+      })();
+    document.getElementById('foodModalConfirm').disabled = !(hasItems && otherOk);
+  }
+
+  document.getElementById('foodModalConfirm').onclick = () => {
+    const subC = {};
+    if (_modalSnackVeg.size) subC.vegetables = [..._modalSnackVeg];
+    if (_modalSnackFruit.size) subC.fruit = [..._modalSnackFruit];
+    const items = [..._modalSnackItems].filter(o => o !== 'other' && o !== 'vegetables' && o !== 'fruit');
+    if (items.length) subC.items = items;
+
+    let customLabel = null, calories = null;
+    if (_modalSnackItems.has('other')) {
+      const li = grid.querySelector('.other-panel input[type=text]');
+      const ci = grid.querySelector('.other-panel input[type=number]');
+      customLabel = li ? li.value.trim() : null;
+      calories = ci ? parseInt(ci.value) : null;
+    }
+
+    submitFoodChoice(item, 'snack', null, Object.keys(subC).length ? subC : null, customLabel, calories);
+  };
+}
+
+async function submitFoodChoice(item, mealType, mealOption, subChoices, customLabel, calories) {
+  const payload = {
+    plan_item_id: item.id,
+    meal_type: mealType,
+    meal_option: mealOption || null,
+    sub_choices: subChoices || null,
+    custom_label: customLabel || null,
+    calories: calories || null,
+  };
+
   try {
     const fcResp = await apiFetch(API_BASE + '/api/runsheet/food-choice', {
       method: 'POST',
-      body: JSON.stringify({ plan_item_id: item.id, choice_type: ct, selected: selected })
+      body: JSON.stringify(payload)
     });
     if (!fcResp.ok) {
       const detail = await fcResp.text().catch(() => '');
@@ -444,36 +721,11 @@ async function selectFoodChoice(item, ct, selected) {
       return;
     }
     closeFoodModal(true);
-    showToast(selected + ' \u2014 done \u2713'); loadPlan();
-  } catch (e) {
-    closeFoodModal(true);
-    showToast('Net err: ' + (e.message || 'unknown'), true);
-  }
-}
-
-async function confirmMultiSelect() {
-  if (!modalSelected.size || !currentModalItem) return;
-  const sel = [...modalSelected].join(', ');
-  try {
-    const fcResp = await apiFetch(API_BASE + '/api/runsheet/food-choice', {
-      method: 'POST',
-      body: JSON.stringify({ plan_item_id: currentModalItem.id, choice_type: currentModalItem.food_choice.choice_type, selected: sel })
-    });
-    if (!fcResp.ok) {
-      const detail = await fcResp.text().catch(() => '');
-      closeFoodModal(true);
-      showToast('Food err ' + fcResp.status + ': ' + detail.substring(0, 80), true);
-      return;
-    }
-    const compResp = await apiFetch(API_BASE + '/api/runsheet/item/' + currentModalItem.id + '/complete', { method: 'POST' });
-    if (!compResp.ok) {
-      const detail = await compResp.text().catch(() => '');
-      closeFoodModal(true);
-      showToast('Done err ' + compResp.status + ': ' + detail.substring(0, 80), true);
-      return;
-    }
-    closeFoodModal(true);
-    showToast([...modalSelected].join(' + ') + ' \u2014 done \u2713'); loadPlan();
+    const toastLabel = mealOption === 'other' ? (customLabel || 'Custom') :
+      mealOption ? _optionLabel(mealOption) :
+      mealType === 'snack' ? 'Snacks logged' : mealType;
+    showToast(toastLabel + ' \u2014 done \u2713');
+    loadPlan();
   } catch (e) {
     closeFoodModal(true);
     showToast('Net err: ' + (e.message || 'unknown'), true);
@@ -482,6 +734,10 @@ async function confirmMultiSelect() {
 
 function closeFoodModal(popBack) {
   document.getElementById('foodModal').classList.remove('open');
+  document.getElementById('veggieBowlPanel').classList.add('hidden');
+  document.getElementById('otherInputPanel').classList.add('hidden');
+  document.getElementById('foodModalBack').classList.add('hidden');
+  document.getElementById('foodModalConfirm').classList.add('hidden');
   if (popBack) history.back();
 }
 

@@ -39,7 +39,7 @@ async def test_unauth_edit_plan(client):
 @pytest.mark.asyncio
 async def test_unauth_food_choice(client):
     resp = await client.post("/api/runsheet/food-choice", json={
-        "plan_item_id": 1, "choice_type": "oatmeal_fruit", "selected": "banana"
+        "plan_item_id": 1, "meal_type": "breakfast", "meal_option": "hot_oatmeal"
     })
     assert resp.status_code == 401
 
@@ -271,27 +271,26 @@ async def test_record_food_choice(client):
 
     resp = await client.post("/api/runsheet/food-choice", json={
         "plan_item_id": meal_item["id"],
-        "choice_type": "oatmeal_fruit",
-        "selected": "banana",
-        "options": {"available": ["banana", "apple", "blueberry"]},
+        "meal_type": "breakfast",
+        "meal_option": "hot_oatmeal",
+        "sub_choices": {"fruit": "banana"},
     }, headers=AUTH)
     assert resp.status_code == 201
     data = resp.json()
-    assert data["selected"] == "banana"
-    assert data["choice_type"] == "oatmeal_fruit"
+    assert data["meal_type"] == "breakfast"
+    assert data["meal_option"] == "hot_oatmeal"
     assert data["plan_item_id"] == meal_item["id"]
 
 
 @pytest.mark.asyncio
 async def test_food_choice_invalid_type(client):
-    """Invalid choice_type should return 422."""
+    """Invalid meal_type should return 422."""
     resp = await client.get("/api/runsheet/today", headers=AUTH)
     item_id = resp.json()["items"][0]["id"]
 
     resp = await client.post("/api/runsheet/food-choice", json={
         "plan_item_id": item_id,
-        "choice_type": "invalid_type",
-        "selected": "banana",
+        "meal_type": "invalid_meal_type",
     }, headers=AUTH)
     assert resp.status_code == 422
 
@@ -301,8 +300,8 @@ async def test_food_choice_nonexistent_item(client):
     """Food choice for nonexistent item should 404."""
     resp = await client.post("/api/runsheet/food-choice", json={
         "plan_item_id": 99999,
-        "choice_type": "oatmeal_fruit",
-        "selected": "banana",
+        "meal_type": "breakfast",
+        "meal_option": "hot_oatmeal",
     }, headers=AUTH)
     assert resp.status_code == 404
 
@@ -318,14 +317,15 @@ async def test_food_choice_shows_in_plan(client):
 
     await client.post("/api/runsheet/food-choice", json={
         "plan_item_id": meal_item["id"],
-        "choice_type": "oatmeal_fruit",
-        "selected": "strawberry",
+        "meal_type": "breakfast",
+        "meal_option": "hot_oatmeal",
+        "sub_choices": {"fruit": "strawberry"},
     }, headers=AUTH)
 
     resp = await client.get("/api/runsheet/today", headers=AUTH)
     items_by_id = {i["id"]: i for i in resp.json()["items"]}
     assert items_by_id[meal_item["id"]]["food_choice"] is not None
-    assert items_by_id[meal_item["id"]]["food_choice"]["selected"] == "strawberry"
+    assert items_by_id[meal_item["id"]]["food_choice"]["meal_type"] == "breakfast"
 
 
 # --- Schedule Config Tests ---

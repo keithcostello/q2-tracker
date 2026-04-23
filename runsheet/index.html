@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Runsheet">
   <title>Daily Runsheet</title>
-  <link rel="stylesheet" href="style.css?v=20260407a">
+  <link rel="stylesheet" href="style.css?v=20260423a">
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
 </head>
@@ -72,7 +72,20 @@
       <div class="modal-title" id="foodModalTitle">Choose</div>
       <div class="modal-subtitle" id="foodModalSubtitle">What are you having?</div>
       <div class="choice-grid" id="foodChoiceGrid"></div>
-      <button class="modal-confirm hidden" id="foodModalConfirm" disabled>Confirm Selection</button>
+      <!-- Veggie Bowl sub-selector (hidden by default) -->
+      <div id="veggieBowlPanel" class="veggie-panel hidden">
+        <div class="veggie-row" id="veggieBowlProtein"></div>
+        <div class="veggie-row" id="veggieBowlBeans"></div>
+        <div class="veggie-row" id="veggieBowlGrain"></div>
+        <div class="veggie-row" id="veggieBowlVeg"></div>
+      </div>
+      <!-- Other input (hidden by default) -->
+      <div id="otherInputPanel" class="other-panel hidden">
+        <input type="text" id="otherLabel" placeholder="What did you have?" maxlength="200" class="other-input">
+        <input type="number" id="otherCalories" placeholder="Calories" min="0" max="9999" class="other-input">
+      </div>
+      <button class="modal-back hidden" id="foodModalBack">&#8592; Back</button>
+      <button class="modal-confirm hidden" id="foodModalConfirm" disabled>Confirm</button>
       <button class="modal-close" id="foodModalClose">Cancel</button>
     </div>
   </div>
@@ -97,6 +110,6 @@
   <!-- Toast -->
   <div class="toast" id="toast"></div>
 
-  <script src="app.js?v=20260407a"></script>
+  <script src="app.js?v=20260423a"></script>
 </body>
 </html>
