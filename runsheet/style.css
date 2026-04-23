@@ -702,3 +702,17 @@ body {
 .modal-confirm.hidden {
   display: none;
 }
+
+/* Food choice redesign — hierarchy styles */
+.veggie-panel { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.veggie-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.veggie-row-label { font-size: 11px; color: var(--text-dim, #888); text-transform: uppercase; letter-spacing: 0.05em; min-width: 70px; }
+.other-panel { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.other-input { width: 100%; padding: 10px 12px; background: var(--surface-2, #2a2a2a); border: 1px solid var(--border, #444); border-radius: 8px; color: var(--text, #fff); font-size: 15px; box-sizing: border-box; }
+.other-input:focus { outline: none; border-color: var(--accent, #6c8cff); }
+.modal-back { background: transparent; border: 1px solid var(--border, #444); color: var(--text-dim, #888); border-radius: 8px; padding: 10px; margin-top: 6px; width: 100%; cursor: pointer; font-size: 14px; }
+.modal-back:active { background: var(--surface-2, #2a2a2a); }
+.choice-btn.selected { background: var(--accent, #6c8cff); color: #fff; }
+.choice-btn.none-btn { background: transparent; border-color: var(--border, #444); color: var(--text-dim, #888); }
+.choice-btn.none-btn.selected { background: var(--surface-2, #2a2a2a); color: var(--text, #fff); }
+.snack-reveal { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px 0; }
