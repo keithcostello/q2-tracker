@@ -54,7 +54,7 @@ def _find_config() -> str:
 
 
 _CONFIG_PATH = _find_config()
-with open(_CONFIG_PATH, "r") as _f:
+with open(_CONFIG_PATH, "r", encoding="utf-8") as _f:
     SCHEDULE_CONFIG = json.load(_f)
 
 SYSTEM_START_DATE = date.fromisoformat(SCHEDULE_CONFIG["meta"]["system_start_date"])
